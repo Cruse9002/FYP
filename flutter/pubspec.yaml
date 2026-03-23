@@ -1,0 +1,24 @@
+name: signmate
+description: Sign language translator
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.3.0
+  video_player: ^2.9.0
+  video_player_win: ^3.2.2
+  wakelock_plus: ^1.2.11
+  record: ^6.1.2
+  path_provider: ^2.1.5
+  permission_handler: ^12.0.1
+  google_fonts: ^7.0.2
+
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/

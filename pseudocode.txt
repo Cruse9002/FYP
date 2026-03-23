@@ -1,0 +1,366 @@
+================================================================================
+                    SIGNMATE – COMPLETE PSEUDOCODE
+          Audio-to-Indian-Sign-Language Animation Translator
+================================================================================
+
+
+================================================================================
+  1. SYSTEM OVERVIEW
+================================================================================
+
+  The system has two major components:
+
+    A) BACKEND  (Python / FastAPI server on port 8001)
+       - /transcribe   → Audio Speech Recognition (ASR) via faster-whisper
+       - /correct      → AI text correction via Gemini API
+       - /a2sl         → Text-to-ISL video-sequence converter
+
+    B) FRONTEND (Flutter desktop application)
+       - Audio recording via device microphone
+       - Sequential API calls to the backend
+       - Video playback of ISL sign language animations
+
+
+================================================================================
+  2. BACKEND – FastAPI Server  (main.py)
+================================================================================
+
+  PROGRAM START:
+      LOAD environment variables from .env file
+      CONFIGURE Gemini API with the API key (if available)
+      LOAD Whisper ASR model ("base", CPU, int8 precision)
+      DOWNLOAD required NLTK data (punkt, POS tagger, wordnet)
+      CREATE FastAPI application instance
+      START Uvicorn server on 127.0.0.1:8001
+
+  ────────────────────────────────────────────────────────────────────────────────
+  2.1  ENDPOINT: POST /transcribe
+       Purpose: Convert uploaded audio file to raw text using Whisper ASR
+  ────────────────────────────────────────────────────────────────────────────────
+
+  FUNCTION transcribe_audio(uploaded_file):
+      CREATE temporary directory "temp_uploads" if it does not exist
+      SAVE the uploaded audio file to temp_uploads/<filename>
+
+      TRY:
+          segments, info ← whisper_model.transcribe(file_path, beam_size=5)
+          transcription_text ← CONCATENATE text from all segments
+          RETURN { "raw_text": transcription_text (trimmed) }
+      CATCH any error:
+          RETURN HTTP 500 with error detail
+      FINALLY:
+          DELETE the temporary audio file from disk
+
+  ────────────────────────────────────────────────────────────────────────────────
+  2.2  ENDPOINT: POST /correct
+       Purpose: Polish and correct raw transcript using Gemini AI
+  ────────────────────────────────────────────────────────────────────────────────
+
+  FUNCTION correct_text(raw_text):
+      IF Gemini API key is not configured:
+          RETURN HTTP 500 "Gemini API Key not configured"
+
+      IF raw_text is empty:
+          RETURN { "corrected_text": "" }
+
+      TRY:
+          model ← Gemini GenerativeModel("gemini-2.5-flash")
+
+          system_instruction ←
+              "You are an expert Proofreader. Take the raw transcript and
+               polish it: correct misrecognized words, fix grammar, normalize
+               spelling, add proper punctuation and capitalization.
+               Do NOT summarize or change meaning. Only output corrected text."
+
+          response ← model.generate_content(system_instruction + raw_text)
+          RETURN { "corrected_text": response.text }
+      CATCH any error:
+          RETURN HTTP 500 with error detail
+
+  ────────────────────────────────────────────────────────────────────────────────
+  2.3  ENDPOINT: POST /a2sl
+       Purpose: Convert an English sentence into an ISL video sequence
+  ────────────────────────────────────────────────────────────────────────────────
+
+  FUNCTION a2sl(sentence):
+
+      // STEP 1: Lowercase and tokenize
+      text ← sentence.to_lowercase()
+      words ← word_tokenize(text)
+
+      // STEP 2: POS tagging to detect tense
+      tagged ← nltk.pos_tag(words)
+
+      tense_counts ← {
+          "future":              COUNT words tagged as "MD"  (modal verbs)
+          "present":             COUNT words tagged as "VBP", "VBZ", or "VBG"
+          "past":                COUNT words tagged as "VBD" or "VBN"
+          "present_continuous":  COUNT words tagged as "VBG"
+      }
+
+      // STEP 3: Remove stop words and lemmatize
+      stop_words ← { "is", "am", "are", "was", "were", "the", "a",
+                      "an", "to", "of", "and", "or", "but", "i" }
+
+      lemmatizer ← WordNetLemmatizer()
+      filtered_words ← []
+      FOR EACH (word, pos_tag) IN tagged:
+          IF word NOT IN stop_words:
+              APPEND lemmatizer.lemmatize(word) TO filtered_words
+
+      // STEP 4: Prepend tense marker (ISL grammar normalization)
+      probable_tense ← KEY with MAX value in tense_counts
+
+      IF probable_tense == "past":
+          INSERT "before" AT BEGINNING of filtered_words
+      ELSE IF probable_tense == "future":
+          INSERT "will" AT BEGINNING of filtered_words
+      ELSE IF probable_tense == "present_continuous":
+          INSERT "now" AT BEGINNING of filtered_words
+
+      // STEP 5: Map words to available video files
+      assets_path ← <project_root>/flutter/assets/
+      available_files ← LIST all .mp4 files in assets_path (case-insensitive map)
+
+      video_sequence ← []
+      FOR EACH word IN filtered_words:
+          IF "<word>.mp4" EXISTS in available_files:
+              APPEND matching video filename TO video_sequence
+          ELSE:
+              // Fingerspell: break word into individual characters
+              FOR EACH character IN word:
+                  IF "<character>.mp4" EXISTS in available_files:
+                      APPEND matching video filename TO video_sequence
+
+      // STEP 6: Return result
+      RETURN {
+          "video_sequence": video_sequence,
+          "normalized_words": filtered_words
+      }
+
+
+================================================================================
+  3. FRONTEND – Flutter Desktop App
+================================================================================
+
+  ────────────────────────────────────────────────────────────────────────────────
+  3.1  APPLICATION ENTRY POINT  (main.dart)
+  ────────────────────────────────────────────────────────────────────────────────
+
+  FUNCTION main():
+      RUN MyApp
+
+  CLASS MyApp:
+      BUILD:
+          RETURN MaterialApp with:
+              - Dark theme, Material 3
+              - Indigo color scheme
+              - Google Fonts (Outfit)
+              - Home screen → SignLanguageScreen
+
+  ────────────────────────────────────────────────────────────────────────────────
+  3.2  SIGN LANGUAGE SCREEN  (sign_language_screen.dart)
+  ────────────────────────────────────────────────────────────────────────────────
+
+  CLASS _SignLanguageScreenState:
+
+      STATE VARIABLES:
+          _audioRecorder       → AudioRecorder instance
+          _controller          → VideoPlayerController (nullable)
+          _isRecording         → Boolean (is mic active?)
+          _isProcessing        → Boolean (is API pipeline running?)
+          _statusText          → String (current status message)
+          _rawText             → String (Whisper transcription)
+          _correctedText       → String (Gemini-corrected text)
+          _islText             → String (ISL grammar normalized text)
+          _videoQueue          → List<String> (ordered video filenames)
+          _currentVideoIndex   → Integer (index of currently playing video)
+
+  ──── 3.2.1  AUDIO RECORDING ────
+
+  FUNCTION _startRecording():
+      STOP and DISPOSE any currently playing video
+      DISABLE wakelock
+
+      IF microphone permission is granted:
+          filePath ← <app_documents_dir>/audio_<timestamp>.wav
+          START recording to filePath (WAV encoder)
+          SET state:
+              _isRecording ← true
+              _statusText  ← "Listening..."
+              CLEAR _rawText, _correctedText, _islText, _videoQueue
+
+  FUNCTION _stopRecording():
+      path ← STOP recording
+      SET state:
+          _isRecording  ← false
+          _statusText   ← "Processing audio..."
+          _isProcessing ← true
+      IF path is valid:
+          CALL _processAudio(path)
+
+  ──── 3.2.2  API PIPELINE ────
+
+  FUNCTION _processAudio(filePath):
+      TRY:
+          // STEP 1: Transcribe audio
+          SEND multipart POST to http://127.0.0.1:8001/transcribe
+              with audio file attached
+
+          IF response is 200 OK:
+              raw ← response["raw_text"]
+              SET _rawText ← raw
+              SET _statusText ← "Correcting text..."
+
+              // STEP 2: Correct text (calls _correctText)
+              CALL _correctText(raw)
+          ELSE:
+              THROW transcription error
+
+          DELETE the local audio file
+      CATCH error:
+          SET _statusText ← error message
+
+  FUNCTION _correctText(text):
+      TRY:
+          // STEP 2: AI Correction
+          SEND POST to http://127.0.0.1:8001/correct
+              with JSON body { "text": text }
+
+          IF response is 200 OK:
+              corrected ← response["corrected_text"]
+              SET _correctedText ← corrected
+              SET _statusText ← "Generating animation..."
+
+              // STEP 3: Get animation sequence
+              CALL _getAnimationSequence(corrected)
+          ELSE:
+              // Fallback: use raw text if correction fails
+              CALL _getAnimationSequence(text)
+      CATCH error:
+          // Fallback: use raw text
+          CALL _getAnimationSequence(text)
+
+  FUNCTION _getAnimationSequence(text):
+      TRY:
+          // STEP 3: Text → ISL video sequence
+          SEND POST to http://127.0.0.1:8001/a2sl
+              with JSON body { "sentence": text }
+
+          IF response is 200 OK:
+              videos  ← response["video_sequence"]   // List of filenames
+              islText ← response["isl_text"]
+
+              SET _videoQueue        ← videos
+              SET _islText           ← islText
+              SET _currentVideoIndex ← 0
+              SET _isProcessing      ← false
+              SET _statusText        ← "Playing animation"
+
+              CALL _playVideo()   // Begin sequential playback
+          ELSE:
+              THROW animation API error
+      CATCH error:
+          SET _statusText ← error message
+
+  ──── 3.2.3  VIDEO PLAYBACK ────
+
+  FUNCTION _playVideo():
+      // Base case: all videos played
+      IF _currentVideoIndex >= _videoQueue.length:
+          DISABLE wakelock
+          DISPOSE controller
+          SET _statusText ← "Finished playback"
+          RETURN
+
+      // Dispose previous controller
+      IF _controller is not null:
+          DISPOSE _controller
+          SET _controller ← null
+
+      videoName ← _videoQueue[_currentVideoIndex]
+      assetPath ← "assets/<videoName>"
+
+      SET _statusText ← "Playing <index+1>/<total>: <videoName>"
+
+      controller ← VideoPlayerController.asset(assetPath)
+      _controller ← controller
+
+      TRY:
+          AWAIT controller.initialize()
+          IF widget is no longer mounted: RETURN
+
+          ENABLE wakelock
+          PLAY controller
+
+          // Listen for video completion
+          controller.addListener:
+              IF controller is still the active one
+                 AND video position >= video duration:
+                  INCREMENT _currentVideoIndex
+                  CALL _playVideo()   // Play next video in queue
+      CATCH error:
+          LOG error
+          INCREMENT _currentVideoIndex
+          CALL _playVideo()   // Skip to next video
+
+  ──── 3.2.4  USER INTERFACE LAYOUT ────
+
+  FUNCTION build():
+      RETURN Scaffold with horizontal Row:
+
+          LEFT PANEL (flex: 2):
+              - Title: "Audio Input"
+              - Microphone button (circle, tap/long-press to toggle recording)
+                  - Indigo when idle, Red when recording
+                  - Animated glow shadow
+              - Status text (e.g. "Listening...", "Processing audio...")
+              - IF _rawText is not empty:    show card "You said: <rawText>"
+              - IF _correctedText is not empty: show card "AI Corrected: <corrected>"
+              - IF _islText is not empty:    show card "ISL Grammar: <islText>"
+
+          RIGHT PANEL (flex: 3, black background):
+              - IF video controller is initialized:
+                  show VideoPlayer with correct aspect ratio
+              - ELSE:
+                  show placeholder icon + "Waiting for input..."
+
+
+================================================================================
+  4. END-TO-END FLOW SUMMARY
+================================================================================
+
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  USER PRESSES MICROPHONE BUTTON                                    │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  Flutter records audio (.wav) from device microphone               │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  USER RELEASES / TAPS AGAIN to stop recording                      │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  STEP 1: POST /transcribe  ──►  Whisper ASR  ──►  Raw Text        │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  STEP 2: POST /correct  ──►  Gemini AI  ──►  Corrected Text       │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  STEP 3: POST /a2sl  ──►  NLP Pipeline  ──►  Video Sequence       │
+  │      │         │                                                   │
+  │      │         ├─ Tokenize & POS tag                               │
+  │      │         ├─ Detect tense                                     │
+  │      │         ├─ Remove stop words + Lemmatize                    │
+  │      │         ├─ Prepend tense marker (ISL grammar)               │
+  │      │         └─ Map words → video files (or fingerspell)         │
+  │      │                                                             │
+  │      ▼                                                             │
+  │  STEP 4: Flutter plays videos sequentially on the right panel      │
+  │          Each video = one ISL sign or fingerspelled letter          │
+  │          Automatically advances to next video on completion        │
+  │                                                                    │
+  │      ▼                                                             │
+  │  DONE: "Finished playback" displayed                               │
+  └─────────────────────────────────────────────────────────────────────┘
+
+================================================================================
